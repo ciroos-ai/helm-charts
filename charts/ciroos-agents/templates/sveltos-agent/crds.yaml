@@ -1,0 +1,577 @@
+{{- if and .Values.sveltosAgent.enabled (not .Values.namespaceScoped) }}
+# Sveltos CRDs (libsveltos v1.16.0) needed by sveltos-agent to evaluate HealthChecks. Only these three are
+# installed: sveltos-agent starts a controller only for the CRDs that exist, so the Classifier, EventSource and
+# Reloader controllers (and the cluster-wide Secret/ConfigMap watch the Reloader one registers) stay off.
+#
+# They are regular release resources, so helm upgrade updates them and helm uninstall (or enabled=false) removes
+# them, which also removes the HealthChecks. The HealthChecks are post-install/post-upgrade hooks because Helm
+# cannot create a custom resource in the same step as its CRD.
+{{- include "ciroos-agents.sveltosCRDCheck" (dict "ctx" . "name" "debuggingconfigurations.lib.projectsveltos.io") }}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: debuggingconfigurations.lib.projectsveltos.io
+spec:
+  group: lib.projectsveltos.io
+  names:
+    kind: DebuggingConfiguration
+    listKind: DebuggingConfigurationList
+    plural: debuggingconfigurations
+    singular: debuggingconfiguration
+  scope: Cluster
+  versions:
+  - name: v1beta1
+    schema:
+      openAPIV3Schema:
+        description: DebuggingConfiguration is the Schema for the debuggingconfigurations
+          API
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: DebuggingConfigurationSpec defines the desired state of DebuggingConfiguration
+            properties:
+              configuration:
+                description: Configuration contains debugging configuration as granular
+                  as per component.
+                items:
+                  description: ComponentConfiguration is the debugging configuration
+                    to be applied to a Sveltos component.
+                  properties:
+                    component:
+                      description: Component indicates which Sveltos component the
+                        configuration applies to.
+                      enum:
+                      - AddonManager
+                      - Classifier
+                      - ClassifierAgent
+                      - SveltosClusterManager
+                      - DriftDetectionManager
+                      - AccessManager
+                      - HealthCheckManager
+                      - EventManager
+                      - ShardController
+                      - UIBackend
+                      - SveltosAgent
+                      - ConversionWebhook
+                      - Techsupport
+                      - MCPServer
+                      - ClusterInventory
+                      type: string
+                    logLevel:
+                      description: 'LogLevel is the log severity above which logs
+                        are sent to the stdout. [Default: Info]'
+                      enum:
+                      - LogLevelNotSet
+                      - LogLevelInfo
+                      - LogLevelDebug
+                      - LogLevelVerbose
+                      type: string
+                  required:
+                  - component
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+            type: object
+        type: object
+    served: true
+    storage: true
+{{- include "ciroos-agents.sveltosCRDCheck" (dict "ctx" . "name" "healthchecks.lib.projectsveltos.io") }}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: healthchecks.lib.projectsveltos.io
+spec:
+  group: lib.projectsveltos.io
+  names:
+    kind: HealthCheck
+    listKind: HealthCheckList
+    plural: healthchecks
+    singular: healthcheck
+  scope: Cluster
+  versions:
+  - name: v1beta1
+    schema:
+      openAPIV3Schema:
+        description: HealthCheck is the Schema for the HealthCheck API
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: HealthCheckSpec defines the desired state of HealthCheck
+            properties:
+              collectResources:
+                default: false
+                description: |-
+                  CollectResources indicates whether matching resources need
+                  to be collected and added to HealthReport.
+                type: boolean
+              evaluateHealth:
+                description: |-
+                  The EvaluateHealth field specifies a Lua function responsible for evaluating the
+                  health of the resources selected by resourceSelectors.
+                  This function can assess the health of each resource independently or consider inter-resource relationships.
+                  The function must be named *evaluate* and can access all objects identified by resourceSelectors using
+                  the *resources* variable. It should return an array of structured instances, each containing the following fields:
+                  - resource: The resource being evaluated
+                  - healthStatus: The health status of the resource, which can be one of "Healthy", "Progressing", "Degraded", or "Suspended"
+                  - message: An optional message providing additional information about the health status
+                  - reEvaluate: If set to true, this healthCheck instances will be re-evaluated in 10 seconds
+                minLength: 1
+                type: string
+              evaluateIndependently:
+                default: true
+                description: |-
+                  EvaluateIndependently indicates whether matching resources can be evaluated
+                  in smaller batches to save memory.
+                  Set this to true if the Lua script evaluates each resource independently.
+                  Set this to false if the Lua script needs to compare all selected resources
+                type: boolean
+              flapping:
+                description: |-
+                  Flapping, when set, delays reporting a resource in a non-Healthy status until the
+                  same status has been observed for ConsecutiveEvaluations consecutive evaluations.
+                  This filters out transient status changes. Recovery to Healthy is always immediate:
+                  a single Healthy evaluation clears any pending count for that resource.
+                properties:
+                  consecutiveEvaluations:
+                    default: 3
+                    description: |-
+                      ConsecutiveEvaluations is the number of consecutive evaluations a resource must be
+                      found in the same non-Healthy status before it is reported in
+                      HealthCheckReport.Spec.ResourceStatuses.
+                    format: int32
+                    minimum: 2
+                    type: integer
+                type: object
+              resourceSelectors:
+                description: ResourceSelectors identifies what resources to select
+                  to evaluate health
+                items:
+                  description: ResourceSelector defines what resources are a match
+                  properties:
+                    evaluate:
+                      description: |-
+                        Evaluate contains a function "evaluate" in lua language.
+                        The function will be passed one of the object selected based on
+                        above criteria.
+                        Must return struct with field "matching" representing whether
+                        object is a match and an optional "message" field.
+                      type: string
+                    evaluateCEL:
+                      description: |-
+                        EvaluateCEL contains a list of named CEL (Common Expression Language) rules.
+                        Each rule will be evaluated in order against each object selected based on
+                        the criteria defined above. Each rule's expression must return a boolean value
+                        indicating whether the object is a match.
+
+                        Evaluation stops at the first rule that returns true; subsequent
+                        rules will not be evaluated.
+                      items:
+                        description: CELRule defines a named CEL rule used in EvaluateCEL.
+                        properties:
+                          name:
+                            description: Name is a human-readable identifier for the
+                              rule.
+                            type: string
+                          rule:
+                            description: |-
+                              Rule is the CEL (Common Expression Language) expression to evaluate.
+                              It must return a bool
+                            type: string
+                        required:
+                        - name
+                        - rule
+                        type: object
+                      type: array
+                    group:
+                      description: Group of the resource deployed in the Cluster.
+                      type: string
+                    includeDeletingResources:
+                      default: false
+                      description: |-
+                        IncludeDeletingResources indicates whether resources with a non-zero
+                        metadata.deletionTimestamp should still be considered for a match.
+                        By default, such resources are excluded. Set this to true to react
+                        while a resource is being deleted but still exists, for instance to
+                        run cleanup logic before it is fully removed.
+                      type: boolean
+                    kind:
+                      description: Kind of the resource deployed in the Cluster.
+                      minLength: 1
+                      type: string
+                    labelFilters:
+                      description: LabelFilters allows to filter resources based on
+                        current labels.
+                      items:
+                        properties:
+                          key:
+                            description: Key is the label key
+                            type: string
+                          operation:
+                            description: Operation is the comparison operation
+                            enum:
+                            - Equal
+                            - Different
+                            - Has
+                            - DoesNotHave
+                            type: string
+                          value:
+                            description: Value is the label value
+                            type: string
+                        required:
+                        - key
+                        - operation
+                        type: object
+                      type: array
+                    name:
+                      description: Name of the resource deployed in the  Cluster.
+                      type: string
+                    namespace:
+                      description: |-
+                        Namespace of the resource deployed in the  Cluster.
+                        Empty for resources scoped at cluster level.
+                        For namespaced resources, an empty string "" indicates all namespaces.
+                      type: string
+                    selector:
+                      description: |-
+                        Selector is a standard Kubernetes label selector. Resources are selected
+                        if their labels match the selector. This field uses the standard
+                        Kubernetes label matching syntax (e.g., {"environment": "production"}).
+                        If both LabelFilters and Selector are specified, the requirements from
+                        both are logically ANDed.
+                      properties:
+                        matchExpressions:
+                          description: matchExpressions is a list of label selector
+                            requirements. The requirements are ANDed.
+                          items:
+                            description: |-
+                              A label selector requirement is a selector that contains values, a key, and an operator that
+                              relates the key and values.
+                            properties:
+                              key:
+                                description: key is the label key that the selector
+                                  applies to.
+                                type: string
+                              operator:
+                                description: |-
+                                  operator represents a key's relationship to a set of values.
+                                  Valid operators are In, NotIn, Exists and DoesNotExist.
+                                type: string
+                              values:
+                                description: |-
+                                  values is an array of string values. If the operator is In or NotIn,
+                                  the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                  the values array must be empty. This array is replaced during a strategic
+                                  merge patch.
+                                items:
+                                  type: string
+                                type: array
+                                x-kubernetes-list-type: atomic
+                            required:
+                            - key
+                            - operator
+                            type: object
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        matchLabels:
+                          additionalProperties:
+                            type: string
+                          description: |-
+                            matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                            map is equivalent to an element of matchExpressions, whose key field is "key", the
+                            operator is "In", and the values array contains only "value". The requirements are ANDed.
+                          type: object
+                      type: object
+                      x-kubernetes-map-type: atomic
+                    version:
+                      description: Version of the resource deployed in the Cluster.
+                      type: string
+                  required:
+                  - group
+                  - kind
+                  - version
+                  type: object
+                type: array
+            required:
+            - evaluateHealth
+            - resourceSelectors
+            type: object
+        type: object
+    served: true
+    storage: true
+{{- include "ciroos-agents.sveltosCRDCheck" (dict "ctx" . "name" "healthcheckreports.lib.projectsveltos.io") }}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: healthcheckreports.lib.projectsveltos.io
+spec:
+  group: lib.projectsveltos.io
+  names:
+    kind: HealthCheckReport
+    listKind: HealthCheckReportList
+    plural: healthcheckreports
+    singular: healthcheckreport
+  scope: Namespaced
+  versions:
+  - name: v1beta1
+    schema:
+      openAPIV3Schema:
+        description: HealthCheckReport is the Schema for the HealthCheckReport API
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              clusterName:
+                description: |-
+                  ClusterName is the name of the Cluster this HealthCheckReport
+                  is for.
+                type: string
+              clusterNamespace:
+                description: |-
+                  ClusterNamespace is the namespace of the Cluster this
+                  HealthCheckReport is for.
+                type: string
+              clusterType:
+                description: |-
+                  ClusterType is the type of Cluster this HealthCheckReport
+                  is for.
+                type: string
+              healthCheckName:
+                description: |-
+                  HealthName is the name of the HealthCheck instance this report
+                  is for.
+                type: string
+              resourceStatuses:
+                description: ResourceStatuses contains a list of resources with their
+                  status
+                items:
+                  properties:
+                    healthStatus:
+                      description: HealthStatus is the health status of the object
+                      enum:
+                      - Healthy
+                      - Progressing
+                      - Degraded
+                      - Suspended
+                      type: string
+                    message:
+                      description: Message is an extra message for human consumption
+                      type: string
+                    objectRef:
+                      description: ObjectRef for which status is reported
+                      properties:
+                        apiVersion:
+                          description: API version of the referent.
+                          type: string
+                        fieldPath:
+                          description: |-
+                            If referring to a piece of an object instead of an entire object, this string
+                            should contain a valid JSON/Go field access statement, such as desiredState.manifest.containers[2].
+                            For example, if the object reference is to a container within a pod, this would take on a value like:
+                            "spec.containers{name}" (where "name" refers to the name of the container that triggered
+                            the event) or if no container name is specified "spec.containers[2]" (container with
+                            index 2 in this pod). This syntax is chosen only to have some well-defined way of
+                            referencing a part of an object.
+                          type: string
+                        kind:
+                          description: |-
+                            Kind of the referent.
+                            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+                          type: string
+                        name:
+                          description: |-
+                            Name of the referent.
+                            More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                          type: string
+                        namespace:
+                          description: |-
+                            Namespace of the referent.
+                            More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/namespaces/
+                          type: string
+                        resourceVersion:
+                          description: |-
+                            Specific resourceVersion to which this reference is made, if any.
+                            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#concurrency-control-and-consistency
+                          type: string
+                        uid:
+                          description: |-
+                            UID of the referent.
+                            More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#uids
+                          type: string
+                      type: object
+                      x-kubernetes-map-type: atomic
+                    resource:
+                      description: |-
+                        If HealthCheck Spec.CollectResources is set to true, resource
+                        will be collected and contained in the Resource field.
+                      format: byte
+                      type: string
+                  required:
+                  - healthStatus
+                  - objectRef
+                  type: object
+                type: array
+            required:
+            - clusterName
+            - clusterNamespace
+            - clusterType
+            - healthCheckName
+            type: object
+          status:
+            description: HealthCheckReportStatus defines the observed state of HealthCheckReport
+            properties:
+              agentFailureMessage:
+                description: |-
+                  AgentFailureMessage reports the error sveltos-agent hit while evaluating the HealthCheck
+                  this HealthCheckReport is for, if any. Set by sveltos-agent itself, in the managed cluster,
+                  when it cannot refresh Spec.ResourceStatuses. Spec is left exactly as it was from the last
+                  successful evaluation while this is set. Cleared on the next successful evaluation.
+                type: string
+              pendingResourceStatuses:
+                description: |-
+                  PendingResourceStatuses tracks resources currently observed in a non-Healthy status that
+                  have not yet crossed HealthCheck.Spec.Flapping.ConsecutiveEvaluations. Once a resource's
+                  count reaches the threshold it moves to Spec.ResourceStatuses and is removed here.
+                  Agent-local bookkeeping only: not propagated to the management-cluster copy of this report.
+                items:
+                  description: |-
+                    PendingResourceStatus tracks a resource currently observed in a non-Healthy status that
+                    has not yet crossed HealthCheck.Spec.Flapping.ConsecutiveEvaluations.
+                  properties:
+                    consecutiveCount:
+                      description: |-
+                        ConsecutiveCount is the number of consecutive evaluations HealthStatus
+                        has been observed for this object
+                      format: int32
+                      type: integer
+                    healthStatus:
+                      description: HealthStatus is the status last observed for the
+                        object
+                      enum:
+                      - Healthy
+                      - Progressing
+                      - Degraded
+                      - Suspended
+                      type: string
+                    message:
+                      description: Message is an extra message for human consumption
+                      type: string
+                    objectRef:
+                      description: ObjectRef for which status is reported
+                      properties:
+                        apiVersion:
+                          description: API version of the referent.
+                          type: string
+                        fieldPath:
+                          description: |-
+                            If referring to a piece of an object instead of an entire object, this string
+                            should contain a valid JSON/Go field access statement, such as desiredState.manifest.containers[2].
+                            For example, if the object reference is to a container within a pod, this would take on a value like:
+                            "spec.containers{name}" (where "name" refers to the name of the container that triggered
+                            the event) or if no container name is specified "spec.containers[2]" (container with
+                            index 2 in this pod). This syntax is chosen only to have some well-defined way of
+                            referencing a part of an object.
+                          type: string
+                        kind:
+                          description: |-
+                            Kind of the referent.
+                            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+                          type: string
+                        name:
+                          description: |-
+                            Name of the referent.
+                            More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                          type: string
+                        namespace:
+                          description: |-
+                            Namespace of the referent.
+                            More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/namespaces/
+                          type: string
+                        resourceVersion:
+                          description: |-
+                            Specific resourceVersion to which this reference is made, if any.
+                            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#concurrency-control-and-consistency
+                          type: string
+                        uid:
+                          description: |-
+                            UID of the referent.
+                            More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#uids
+                          type: string
+                      type: object
+                      x-kubernetes-map-type: atomic
+                  required:
+                  - consecutiveCount
+                  - healthStatus
+                  - objectRef
+                  type: object
+                type: array
+              phase:
+                description: Phase represents the current phase of report.
+                enum:
+                - WaitingForDelivery
+                - Delivering
+                - Processed
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+{{- end }}

@@ -1,0 +1,1200 @@
+{{- if and .Values.sveltosAgent.enabled (not .Values.namespaceScoped) .Values.sveltosAgent.healthChecks.enabled }}
+apiVersion: lib.projectsveltos.io/v1beta1
+kind: HealthCheck
+metadata:
+  name: pod-image-pull-error
+  annotations:
+    # Created after the CRDs: Helm builds every object of the main manifest before running the pre-install hooks
+    # that create the CRDs, so a HealthCheck there would fail with "no matches for kind". Post hooks are built
+    # once the CRDs exist.
+    # sveltos-agent running in a managed cluster only evaluates the HealthChecks that carry this annotation (it is
+    # what Sveltos adds when it deploys them): without it the agent ignores them.
+    projectsveltos.io/deployed-by-sveltos: "true"
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "10"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  collectResources: true
+  resourceSelectors:
+  - group: ""
+    kind: Pod
+    version: v1
+  evaluateHealth: |-
+    function evaluate()
+      local statuses = {}
+
+      -- Current time in seconds since epoch
+      local currentTime = os.time(os.date("!*t"))
+
+      for _, pod in ipairs(resources) do
+        local hs = {}
+        hs.resource = pod
+        hs.healthStatus = "Healthy"
+        hs.message = ""
+
+        local hasError = false
+        local errorMessages = {}
+
+        -- Check init containers
+        if pod.status and pod.status.initContainerStatuses then
+          for _, container in ipairs(pod.status.initContainerStatuses) do
+            if container.state and container.state.waiting then
+              local reason = container.state.waiting.reason
+              if reason == "ErrImagePull" or reason == "ImagePullBackOff" then
+                hasError = true
+                local msg = "Init container " .. container.name .. " in Pod " ..
+                           pod.metadata.namespace .. "/" .. pod.metadata.name ..
+                           " has image pull error: " .. (container.state.waiting.message or reason)
+                table.insert(errorMessages, msg)
+              end
+            end
+          end
+        end
+
+        -- Check regular containers
+        if pod.status and pod.status.containerStatuses then
+          for _, container in ipairs(pod.status.containerStatuses) do
+            if container.state and container.state.waiting then
+              local reason = container.state.waiting.reason
+              if reason == "ErrImagePull" or reason == "ImagePullBackOff" then
+                hasError = true
+                local msg = "Container " .. container.name .. " in Pod " ..
+                           pod.metadata.namespace .. "/" .. pod.metadata.name ..
+                           " has image pull error: " .. (container.state.waiting.message or reason)
+                table.insert(errorMessages, msg)
+              end
+            end
+          end
+        end
+
+        if hasError then
+          -- Find ContainersReady condition to check how long the error has persisted
+          local timeDiff = nil
+          if pod.status and pod.status.conditions then
+            for _, condition in ipairs(pod.status.conditions) do
+              if condition.type == "ContainersReady" and condition.status == "False" then
+                -- Parse lastTransitionTime (format: 2025-12-15T10:30:00Z)
+                local year, month, day, hour, min, sec = condition.lastTransitionTime:match("(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)Z")
+                if year then
+                  local transitionTime = os.time({
+                    year = tonumber(year),
+                    month = tonumber(month),
+                    day = tonumber(day),
+                    hour = tonumber(hour),
+                    min = tonumber(min),
+                    sec = tonumber(sec)
+                  })
+                  timeDiff = currentTime - transitionTime
+                end
+                break
+              end
+            end
+          end
+
+          local minimalResource = {
+            apiVersion = pod.apiVersion,
+            kind = pod.kind,
+            metadata = {
+              namespace = pod.metadata.namespace,
+              name = pod.metadata.name
+            }
+          }
+
+          -- Only report as Degraded if error has persisted for more than 90 seconds
+          if timeDiff and timeDiff > 90 then
+            status = "Degraded"
+            message = table.concat(errorMessages, "; ") .. " (persisted for " .. timeDiff .. " seconds)"
+            local podInfo = {resource= minimalResource, reEvaluate=false, message = message, status = status}
+            table.insert(statuses, podInfo)
+          else
+            -- Re-evaluate in 10 seconds to check again
+            local podInfo = {resource= minimalResource, reEvaluate = true, status = "Healthy"}
+            table.insert(statuses, podInfo)
+          end
+        end
+      end
+
+      local hs = {}
+      if #statuses > 0 then
+        hs.resources = statuses
+      end
+      return hs
+    end
+{{- end }}
+---
+{{- if and .Values.sveltosAgent.enabled (not .Values.namespaceScoped) .Values.sveltosAgent.healthChecks.enabled }}
+apiVersion: lib.projectsveltos.io/v1beta1
+kind: HealthCheck
+metadata:
+  name: pod-crashloopbackoff
+  annotations:
+    # Created after the CRDs: Helm builds every object of the main manifest before running the pre-install hooks
+    # that create the CRDs, so a HealthCheck there would fail with "no matches for kind". Post hooks are built
+    # once the CRDs exist.
+    # sveltos-agent running in a managed cluster only evaluates the HealthChecks that carry this annotation (it is
+    # what Sveltos adds when it deploys them): without it the agent ignores them.
+    projectsveltos.io/deployed-by-sveltos: "true"
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "10"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  collectResources: true
+  resourceSelectors:
+  - group: ""
+    kind: Pod
+    version: v1
+  evaluateHealth: |-
+    function evaluate()
+      local statuses = {}
+
+      -- Current time in seconds since epoch
+      local currentTime = os.time(os.date("!*t"))
+
+      for _, pod in ipairs(resources) do
+        local hs = {}
+        hs.resource = pod
+        hs.healthStatus = "Healthy"
+        hs.message = ""
+
+        local hasError = false
+        local errorMessages = {}
+
+        -- Check init containers
+        if pod.status and pod.status.initContainerStatuses then
+          for _, container in ipairs(pod.status.initContainerStatuses) do
+            if container.state and container.state.waiting then
+              local reason = container.state.waiting.reason
+              -- Check for both BackOff and CrashLoopBackOff
+              if reason == "CrashLoopBackOff" or reason == "BackOff" then
+                hasError = true
+                local restartCount = container.restartCount or 0
+                local msg = "Init container " .. container.name .. " in Pod " ..
+                           pod.metadata.namespace .. "/" .. pod.metadata.name ..
+                           " is in " .. reason .. " (restartCount: " .. restartCount .. "): " ..
+                           (container.state.waiting.message or reason)
+                table.insert(errorMessages, msg)
+              end
+            end
+          end
+        end
+
+        -- Check regular containers
+        if pod.status and pod.status.containerStatuses then
+          for _, container in ipairs(pod.status.containerStatuses) do
+            if container.state and container.state.waiting then
+              local reason = container.state.waiting.reason
+              -- Check for both BackOff and CrashLoopBackOff
+              if reason == "CrashLoopBackOff" or reason == "BackOff" then
+                hasError = true
+                local restartCount = container.restartCount or 0
+                local msg = "Container " .. container.name .. " in Pod " ..
+                           pod.metadata.namespace .. "/" .. pod.metadata.name ..
+                           " is in " .. reason .. " (restartCount: " .. restartCount .. "): " ..
+                           (container.state.waiting.message or reason)
+                table.insert(errorMessages, msg)
+              end
+            end
+          end
+        end
+
+        if hasError then
+          -- Find ContainersReady condition to check how long the error has persisted
+          local timeDiff = nil
+          if pod.status and pod.status.conditions then
+            for _, condition in ipairs(pod.status.conditions) do
+              if condition.type == "ContainersReady" and condition.status == "False" then
+                -- Parse lastTransitionTime (format: 2025-12-15T10:30:00Z)
+                local year, month, day, hour, min, sec = condition.lastTransitionTime:match("(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)Z")
+                if year then
+                  local transitionTime = os.time({
+                    year = tonumber(year),
+                    month = tonumber(month),
+                    day = tonumber(day),
+                    hour = tonumber(hour),
+                    min = tonumber(min),
+                    sec = tonumber(sec)
+                  })
+                  timeDiff = currentTime - transitionTime
+                end
+                break
+              end
+            end
+          end
+
+          local minimalResource = {
+            apiVersion = pod.apiVersion,
+            kind = pod.kind,
+            metadata = {
+              namespace = pod.metadata.namespace,
+              name = pod.metadata.name
+            }
+          }
+
+          -- Only report as Degraded if error has persisted for more than 60 seconds
+          if timeDiff and timeDiff > 60 then
+            status = "Degraded"
+            message = table.concat(errorMessages, "; ") .. " (persisted for " .. timeDiff .. " seconds)"
+            local podInfo = {resource= minimalResource, reEvaluate=false, message = message, status = status}
+            table.insert(statuses, podInfo)
+          else
+            -- Re-evaluate in 10 seconds to check again
+            local podInfo = {resource= minimalResource, reEvaluate = true, status = "Healthy"}
+            table.insert(statuses, podInfo)
+          end
+        end
+      end
+
+      local hs = {}
+      if #statuses > 0 then
+        hs.resources = statuses
+      end
+      return hs
+    end
+{{- end }}
+---
+{{- if and .Values.sveltosAgent.enabled (not .Values.namespaceScoped) .Values.sveltosAgent.healthChecks.enabled }}
+apiVersion: lib.projectsveltos.io/v1beta1
+kind: HealthCheck
+metadata:
+  name: pod-failed-scheduling
+  annotations:
+    # Created after the CRDs: Helm builds every object of the main manifest before running the pre-install hooks
+    # that create the CRDs, so a HealthCheck there would fail with "no matches for kind". Post hooks are built
+    # once the CRDs exist.
+    # sveltos-agent running in a managed cluster only evaluates the HealthChecks that carry this annotation (it is
+    # what Sveltos adds when it deploys them): without it the agent ignores them.
+    projectsveltos.io/deployed-by-sveltos: "true"
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "10"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  collectResources: true
+  resourceSelectors:
+  - group: ""
+    kind: Pod
+    version: v1
+  # Nodes are collected to detect node churn (nodes being replaced, e.g. by
+  # Karpenter): Pods that were evicted from a removed node stay Unschedulable
+  # until a replacement is up, which is expected and can exceed the base threshold.
+  - group: ""
+    kind: Node
+    version: v1
+  evaluateHealth: |-
+    function evaluate()
+      local statuses = {}
+
+      -- Current time in seconds since epoch
+      local currentTime = os.time(os.date("!*t"))
+
+      -- Base threshold, and the (longer) threshold applied while any node is churning.
+      local baseThresholdSeconds = 300
+      local nodeChurnThresholdSeconds = 900
+      -- A node is considered "churning" for this long after it was created,
+      -- changed Ready state or started being deleted.
+      local nodeGraceSeconds = 600
+
+      local function parseTime(ts)
+        if not ts then
+          return nil
+        end
+        local year, month, day, hour, min, sec = ts:match("(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)Z")
+        if not year then
+          return nil
+        end
+        return os.time({
+          year = tonumber(year),
+          month = tonumber(month),
+          day = tonumber(day),
+          hour = tonumber(hour),
+          min = tonumber(min),
+          sec = tonumber(sec)
+        })
+      end
+
+      local function withinGrace(ts)
+        local t = parseTime(ts)
+        return t ~= nil and (currentTime - t) < nodeGraceSeconds
+      end
+
+      local function isNodeChurning(node)
+        if withinGrace(node.metadata.creationTimestamp) or
+           withinGrace(node.metadata.deletionTimestamp) then
+          return true
+        end
+        if node.status and node.status.conditions then
+          for _, condition in ipairs(node.status.conditions) do
+            -- Ready transitioning (to NotReady/Unknown or back to Ready) recently
+            if condition.type == "Ready" and withinGrace(condition.lastTransitionTime) then
+              return true
+            end
+          end
+        end
+        return false
+      end
+
+      local clusterChurning = false
+      local pods = {}
+      for _, resource in ipairs(resources) do
+        if resource.kind == "Node" then
+          if isNodeChurning(resource) then
+            clusterChurning = true
+          end
+        else
+          table.insert(pods, resource)
+        end
+      end
+
+      local thresholdSeconds = baseThresholdSeconds
+      if clusterChurning then
+        thresholdSeconds = nodeChurnThresholdSeconds
+      end
+
+      for _, pod in ipairs(pods) do
+        local hs = {}
+        hs.resource = pod
+        hs.healthStatus = "Healthy"
+        hs.message = ""
+
+        if pod.status and pod.status.conditions then
+          for _, condition in ipairs(pod.status.conditions) do
+            if condition.type == "PodScheduled" and
+               condition.status == "False" and
+               condition.reason == "Unschedulable" then
+
+              -- Parse lastTransitionTime (format: 2025-12-15T10:30:00Z)
+              local year, month, day, hour, min, sec = condition.lastTransitionTime:match("(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)Z")
+              if year then
+                local transitionTime = os.time({
+                  year = tonumber(year),
+                  month = tonumber(month),
+                  day = tonumber(day),
+                  hour = tonumber(hour),
+                  min = tonumber(min),
+                  sec = tonumber(sec)
+                })
+
+                local timeDiff = currentTime - transitionTime
+
+                local minimalResource = {
+                  apiVersion = pod.apiVersion,
+                  kind = pod.kind,
+                  metadata = {
+                    namespace = pod.metadata.namespace,
+                    name = pod.metadata.name
+                  }
+                }
+
+                -- Check if Pod has been in FailedScheduling for longer than the threshold
+                -- (extended while nodes are being replaced)
+                if timeDiff > thresholdSeconds then
+                  status = "Degraded"
+                  message = "Pod " .. pod.metadata.namespace .. "/" .. pod.metadata.name ..
+                               " has been in FailedScheduling state for " .. timeDiff .. " seconds. Reason: " ..
+                               (condition.message or "Unknown")
+                  local podInfo = {resource= minimalResource, reEvaluate = false, message = message, status = status}
+                  table.insert(statuses, podInfo)
+                else
+                  local podInfo = {resource= minimalResource, reEvaluate = true, status = "Healthy"}
+                  table.insert(statuses, podInfo)
+                end
+              end
+            end
+          end
+        end
+      end
+
+      local hs = {}
+      if #statuses > 0 then
+        hs.resources = statuses
+      end
+      return hs
+    end
+{{- end }}
+---
+{{- if and .Values.sveltosAgent.enabled (not .Values.namespaceScoped) .Values.sveltosAgent.healthChecks.enabled }}
+apiVersion: lib.projectsveltos.io/v1beta1
+kind: HealthCheck
+metadata:
+  name: pod-sandbox-creation-error
+  annotations:
+    # Created after the CRDs: Helm builds every object of the main manifest before running the pre-install hooks
+    # that create the CRDs, so a HealthCheck there would fail with "no matches for kind". Post hooks are built
+    # once the CRDs exist.
+    # sveltos-agent running in a managed cluster only evaluates the HealthChecks that carry this annotation (it is
+    # what Sveltos adds when it deploys them): without it the agent ignores them.
+    projectsveltos.io/deployed-by-sveltos: "true"
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "10"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  collectResources: true
+  resourceSelectors:
+  - group: ""
+    kind: Pod
+    version: v1
+  # Nodes are collected so a Pod stuck on a node that is still warming up
+  # (e.g. just launched by Karpenter) or that is going away is not reported:
+  # that is expected churn, not a sandbox creation failure.
+  - group: ""
+    kind: Node
+    version: v1
+  evaluateHealth: |-
+    function evaluate()
+      local statuses = {}
+
+      -- Current time in seconds since epoch
+      local currentTime = os.time(os.date("!*t"))
+
+      -- A node is considered "churning" for this long after it was created,
+      -- changed Ready state or started being deleted. Pods on it are not reported.
+      local nodeGraceSeconds = 600
+
+      local function parseTime(ts)
+        if not ts then
+          return nil
+        end
+        local year, month, day, hour, min, sec = ts:match("(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)Z")
+        if not year then
+          return nil
+        end
+        return os.time({
+          year = tonumber(year),
+          month = tonumber(month),
+          day = tonumber(day),
+          hour = tonumber(hour),
+          min = tonumber(min),
+          sec = tonumber(sec)
+        })
+      end
+
+      local function withinGrace(ts)
+        local t = parseTime(ts)
+        return t ~= nil and (currentTime - t) < nodeGraceSeconds
+      end
+
+      local function isNodeChurning(node)
+        if withinGrace(node.metadata.creationTimestamp) or
+           withinGrace(node.metadata.deletionTimestamp) then
+          return true
+        end
+        if node.status and node.status.conditions then
+          for _, condition in ipairs(node.status.conditions) do
+            -- Ready transitioning (to NotReady/Unknown or back to Ready) recently
+            if condition.type == "Ready" and withinGrace(condition.lastTransitionTime) then
+              return true
+            end
+          end
+        end
+        return false
+      end
+
+      local churningNodes = {}
+      local pods = {}
+      for _, resource in ipairs(resources) do
+        if resource.kind == "Node" then
+          churningNodes[resource.metadata.name] = isNodeChurning(resource)
+        else
+          table.insert(pods, resource)
+        end
+      end
+
+      for _, pod in ipairs(pods) do
+        local hs = {}
+        hs.resource = pod
+        hs.healthStatus = "Healthy"
+        hs.message = ""
+
+        -- Check if Pod is scheduled but stuck in sandbox creation
+        local isScheduled = false
+        local scheduledTime = nil
+        local containersNotReady = false
+        local containersNotReadyTime = nil
+
+        if pod.status and pod.status.conditions then
+          for _, condition in ipairs(pod.status.conditions) do
+            -- Check if Pod was scheduled
+            if condition.type == "PodScheduled" and condition.status == "True" then
+              isScheduled = true
+              local year, month, day, hour, min, sec = condition.lastTransitionTime:match("(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)Z")
+              if year then
+                scheduledTime = os.time({
+                  year = tonumber(year),
+                  month = tonumber(month),
+                  day = tonumber(day),
+                  hour = tonumber(hour),
+                  min = tonumber(min),
+                  sec = tonumber(sec)
+                })
+              end
+            end
+
+            -- Check if containers are not ready
+            if condition.type == "ContainersReady" and condition.status == "False" then
+              containersNotReady = true
+              local year, month, day, hour, min, sec = condition.lastTransitionTime:match("(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)Z")
+              if year then
+                containersNotReadyTime = os.time({
+                  year = tonumber(year),
+                  month = tonumber(month),
+                  day = tonumber(day),
+                  hour = tonumber(hour),
+                  min = tonumber(min),
+                  sec = tonumber(sec)
+                })
+              end
+            end
+          end
+        end
+
+        local minimalResource = {
+          apiVersion = pod.apiVersion,
+          kind = pod.kind,
+          metadata = {
+            namespace = pod.metadata.namespace,
+            name = pod.metadata.name
+          }
+        }
+
+        -- Check if Pod is in Pending phase and containers haven't started
+        local isPending = pod.status and pod.status.phase == "Pending"
+        local hasContainerStatuses = pod.status and
+                                      ((pod.status.containerStatuses and #pod.status.containerStatuses > 0) or
+                                       (pod.status.initContainerStatuses and #pod.status.initContainerStatuses > 0))
+
+        -- If Pod is scheduled, in Pending phase, containers not ready, and no running containers
+        -- this indicates sandbox creation or similar issues
+        if isScheduled and isPending and containersNotReady and scheduledTime and containersNotReadyTime then
+          local timeDiff = currentTime - containersNotReadyTime
+
+          -- Check if stuck for more than 120 seconds, unless the node the Pod
+          -- landed on is new/churning (cold image cache, CNI and DaemonSets
+          -- still starting): re-evaluate until the node has settled
+          local onChurningNode = pod.spec and pod.spec.nodeName and churningNodes[pod.spec.nodeName]
+          if timeDiff > 120 and not onChurningNode then
+            status = "Degraded"
+            message = "Pod " .. pod.metadata.namespace .. "/" .. pod.metadata.name ..
+                     " scheduled but failed to create containers for " .. timeDiff ..
+                     " seconds (likely sandbox creation failure)"
+
+            -- Add more context if containers are in waiting state
+            if pod.status.containerStatuses then
+              for _, container in ipairs(pod.status.containerStatuses) do
+                if container.state and container.state.waiting and container.state.waiting.reason then
+                  message = message .. ". Container " .. container.name .. " waiting: " .. container.state.waiting.reason
+                  if container.state.waiting.message then
+                    message = message .. " - " .. container.state.waiting.message
+                  end
+                  break
+                end
+              end
+            end
+
+            local podInfo = {resource= minimalResource, reEvaluate = false, message = message, status = status}
+            table.insert(statuses, podInfo)
+          else
+            -- Re-evaluate in 10 seconds to check again
+            local podInfo = {resource= minimalResource, reEvaluate = true, status = "Healthy"}
+            table.insert(statuses, podInfo)
+          end
+        end
+      end
+
+      local hs = {}
+      if #statuses > 0 then
+        hs.resources = statuses
+      end
+      return hs
+    end
+{{- end }}
+---
+{{- if and .Values.sveltosAgent.enabled (not .Values.namespaceScoped) .Values.sveltosAgent.healthChecks.enabled }}
+apiVersion: lib.projectsveltos.io/v1beta1
+kind: HealthCheck
+metadata:
+  name: pod-oom-killed
+  annotations:
+    # Created after the CRDs: Helm builds every object of the main manifest before running the pre-install hooks
+    # that create the CRDs, so a HealthCheck there would fail with "no matches for kind". Post hooks are built
+    # once the CRDs exist.
+    # sveltos-agent running in a managed cluster only evaluates the HealthChecks that carry this annotation (it is
+    # what Sveltos adds when it deploys them): without it the agent ignores them.
+    projectsveltos.io/deployed-by-sveltos: "true"
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "10"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  collectResources: true
+  resourceSelectors:
+  - group: ""
+    kind: Pod
+    version: v1
+  evaluateHealth: |-
+    function evaluate()
+      local statuses = {}
+
+      -- Current time in seconds since epoch
+      local currentTime = os.time(os.date("!*t"))
+
+      for _, pod in ipairs(resources) do
+        local hs = {}
+        hs.resource = pod
+        hs.healthStatus = "Healthy"
+        hs.message = ""
+
+        local hasOOMKilled = false
+        local oomMessages = {}
+        local oldestOOMTime = nil
+
+        -- Check init containers
+        if pod.status and pod.status.initContainerStatuses then
+          for _, container in ipairs(pod.status.initContainerStatuses) do
+            if container.lastState and container.lastState.terminated and
+               container.lastState.terminated.reason == "OOMKilled" then
+
+              -- Parse finishedAt timestamp
+              local finishedAt = container.lastState.terminated.finishedAt
+              local year, month, day, hour, min, sec = finishedAt:match("(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)Z")
+
+              if year then
+                local terminatedTime = os.time({
+                  year = tonumber(year),
+                  month = tonumber(month),
+                  day = tonumber(day),
+                  hour = tonumber(hour),
+                  min = tonumber(min),
+                  sec = tonumber(sec)
+                })
+
+                local timeSinceOOM = currentTime - terminatedTime
+
+                -- Only consider OOMKills from the last 5 minutes
+                if timeSinceOOM < 300 then
+                  hasOOMKilled = true
+                  if not oldestOOMTime or timeSinceOOM > oldestOOMTime then
+                    oldestOOMTime = timeSinceOOM
+                  end
+                  local msg = "Init container " .. container.name .. " in Pod " ..
+                             pod.metadata.namespace .. "/" .. pod.metadata.name ..
+                             " was OOMKilled " .. timeSinceOOM .. " seconds ago" ..
+                             " (restartCount: " .. (container.restartCount or 0) .. ")"
+                  table.insert(oomMessages, msg)
+                end
+              end
+            end
+          end
+        end
+
+        -- Check regular containers
+        if pod.status and pod.status.containerStatuses then
+          for _, container in ipairs(pod.status.containerStatuses) do
+            if container.lastState and container.lastState.terminated and
+               container.lastState.terminated.reason == "OOMKilled" then
+
+              -- Parse finishedAt timestamp
+              local finishedAt = container.lastState.terminated.finishedAt
+              local year, month, day, hour, min, sec = finishedAt:match("(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)Z")
+
+              if year then
+                local terminatedTime = os.time({
+                  year = tonumber(year),
+                  month = tonumber(month),
+                  day = tonumber(day),
+                  hour = tonumber(hour),
+                  min = tonumber(min),
+                  sec = tonumber(sec)
+                })
+
+                local timeSinceOOM = currentTime - terminatedTime
+
+                -- Only consider OOMKills from the last 5 minutes
+                if timeSinceOOM < 300 then
+                  hasOOMKilled = true
+                  if not oldestOOMTime or timeSinceOOM > oldestOOMTime then
+                    oldestOOMTime = timeSinceOOM
+                  end
+                  local msg = "Container " .. container.name .. " in Pod " ..
+                             pod.metadata.namespace .. "/" .. pod.metadata.name ..
+                             " was OOMKilled " .. timeSinceOOM .. " seconds ago" ..
+                             " (restartCount: " .. (container.restartCount or 0) .. ")"
+                  table.insert(oomMessages, msg)
+                end
+              end
+            end
+          end
+        end
+
+        local minimalResource = {
+          apiVersion = pod.apiVersion,
+          kind = pod.kind,
+          metadata = {
+            namespace = pod.metadata.namespace,
+            name = pod.metadata.name
+          }
+        }
+
+        if hasOOMKilled and oldestOOMTime then
+          -- Only report as Degraded if OOMKilled for more than 60 seconds
+          if oldestOOMTime > 60 then
+            status = "Degraded"
+            message = table.concat(oomMessages, "; ")
+            local podInfo = {resource= minimalResource, reEvaluate = false, message = message, status = status}
+            table.insert(statuses, podInfo)
+          else
+            -- Re-evaluate in 10 seconds to check again
+            local podInfo = {resource= minimalResource, reEvaluate = true, status = "Healthy"}
+            table.insert(statuses, podInfo)
+          end
+        end
+      end
+
+      local hs = {}
+      if #statuses > 0 then
+        hs.resources = statuses
+      end
+      return hs
+    end
+{{- end }}
+---
+{{- if and .Values.sveltosAgent.enabled (not .Values.namespaceScoped) .Values.sveltosAgent.healthChecks.enabled }}
+apiVersion: lib.projectsveltos.io/v1beta1
+kind: HealthCheck
+metadata:
+  name: pod-create-container-error
+  annotations:
+    # Created after the CRDs: Helm builds every object of the main manifest before running the pre-install hooks
+    # that create the CRDs, so a HealthCheck there would fail with "no matches for kind". Post hooks are built
+    # once the CRDs exist.
+    # sveltos-agent running in a managed cluster only evaluates the HealthChecks that carry this annotation (it is
+    # what Sveltos adds when it deploys them): without it the agent ignores them.
+    projectsveltos.io/deployed-by-sveltos: "true"
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "10"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  collectResources: true
+  resourceSelectors:
+  - group: ""
+    kind: Pod
+    version: v1
+  evaluateHealth: |-
+    function evaluate()
+      local statuses = {}
+
+      -- Current time in seconds since epoch
+      local currentTime = os.time(os.date("!*t"))
+
+      for _, pod in ipairs(resources) do
+        local hs = {}
+        hs.resource = pod
+        hs.healthStatus = "Healthy"
+        hs.message = ""
+
+        local hasError = false
+        local errorMessages = {}
+
+        -- Check init containers
+        if pod.status and pod.status.initContainerStatuses then
+          for _, container in ipairs(pod.status.initContainerStatuses) do
+            if container.state and container.state.waiting then
+              local reason = container.state.waiting.reason
+              if reason == "CreateContainerError" or reason == "CreateContainerConfigError" then
+                hasError = true
+                local msg = "Init container " .. container.name .. " in Pod " ..
+                           pod.metadata.namespace .. "/" .. pod.metadata.name ..
+                           " has container creation error: " .. (container.state.waiting.message or reason)
+                table.insert(errorMessages, msg)
+              end
+            end
+          end
+        end
+
+        -- Check regular containers
+        if pod.status and pod.status.containerStatuses then
+          for _, container in ipairs(pod.status.containerStatuses) do
+            if container.state and container.state.waiting then
+              local reason = container.state.waiting.reason
+              if reason == "CreateContainerError" or reason == "CreateContainerConfigError" then
+                hasError = true
+                local msg = "Container " .. container.name .. " in Pod " ..
+                           pod.metadata.namespace .. "/" .. pod.metadata.name ..
+                           " has container creation error: " .. (container.state.waiting.message or reason)
+                table.insert(errorMessages, msg)
+              end
+            end
+          end
+        end
+
+        if hasError then
+          -- Find ContainersReady condition to check how long the error has persisted
+          local timeDiff = nil
+          if pod.status and pod.status.conditions then
+            for _, condition in ipairs(pod.status.conditions) do
+              if condition.type == "ContainersReady" and condition.status == "False" then
+                -- Parse lastTransitionTime (format: 2025-12-15T10:30:00Z)
+                local year, month, day, hour, min, sec = condition.lastTransitionTime:match("(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)Z")
+                if year then
+                  local transitionTime = os.time({
+                    year = tonumber(year),
+                    month = tonumber(month),
+                    day = tonumber(day),
+                    hour = tonumber(hour),
+                    min = tonumber(min),
+                    sec = tonumber(sec)
+                  })
+                  timeDiff = currentTime - transitionTime
+                end
+                break
+              end
+            end
+          end
+
+          local minimalResource = {
+            apiVersion = pod.apiVersion,
+            kind = pod.kind,
+            metadata = {
+              namespace = pod.metadata.namespace,
+              name = pod.metadata.name
+            }
+          }
+
+          -- Only report as Degraded if error has persisted for more than 60 seconds
+          if timeDiff and timeDiff > 60 then
+            status = "Degraded"
+            message = table.concat(errorMessages, "; ") .. " (persisted for " .. timeDiff .. " seconds)"
+            local podInfo = {resource= minimalResource, reEvaluate=false, message = message, status = status}
+            table.insert(statuses, podInfo)
+          else
+            -- Re-evaluate in 10 seconds to check again
+            local podInfo = {resource= minimalResource, reEvaluate = true, status = "Healthy"}
+            table.insert(statuses, podInfo)
+          end
+        end
+      end
+
+      local hs = {}
+      if #statuses > 0 then
+        hs.resources = statuses
+      end
+      return hs
+    end
+{{- end }}
+---
+{{- if and .Values.sveltosAgent.enabled (not .Values.namespaceScoped) .Values.sveltosAgent.healthChecks.enabled }}
+apiVersion: lib.projectsveltos.io/v1beta1
+kind: HealthCheck
+metadata:
+  name: pvc-pending
+  annotations:
+    # Created after the CRDs: Helm builds every object of the main manifest before running the pre-install hooks
+    # that create the CRDs, so a HealthCheck there would fail with "no matches for kind". Post hooks are built
+    # once the CRDs exist.
+    # sveltos-agent running in a managed cluster only evaluates the HealthChecks that carry this annotation (it is
+    # what Sveltos adds when it deploys them): without it the agent ignores them.
+    projectsveltos.io/deployed-by-sveltos: "true"
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "10"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  collectResources: true
+  resourceSelectors:
+  - group: ""
+    kind: PersistentVolumeClaim
+    version: v1
+  evaluateHealth: |-
+    function evaluate()
+      local statuses = {}
+
+      -- Current time in seconds since epoch
+      local currentTime = os.time(os.date("!*t"))
+
+      for _, pvc in ipairs(resources) do
+        local hs = {}
+        hs.resource = pvc
+        hs.healthStatus = "Healthy"
+        hs.message = ""
+
+        if pvc.status and pvc.status.phase == "Pending" and pvc.metadata.creationTimestamp then
+          -- Parse creationTimestamp (format: 2025-12-15T10:30:00Z)
+          -- PVCs have no condition marking when they became Pending; Pending is the
+          -- phase from creation, so creationTimestamp is the correct reference point.
+          local year, month, day, hour, min, sec = pvc.metadata.creationTimestamp:match("(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)Z")
+          if year then
+            local creationTime = os.time({
+              year = tonumber(year),
+              month = tonumber(month),
+              day = tonumber(day),
+              hour = tonumber(hour),
+              min = tonumber(min),
+              sec = tonumber(sec)
+            })
+
+            local timeDiff = currentTime - creationTime
+
+            local minimalResource = {
+              apiVersion = pvc.apiVersion,
+              kind = pvc.kind,
+              metadata = {
+                namespace = pvc.metadata.namespace,
+                name = pvc.metadata.name
+              }
+            }
+
+            -- Check if PVC has been Pending for more than 300 seconds
+            if timeDiff > 300 then
+              status = "Degraded"
+              message = "PersistentVolumeClaim " .. pvc.metadata.namespace .. "/" .. pvc.metadata.name ..
+                           " has been Pending for " .. timeDiff .. " seconds"
+              local pvcInfo = {resource= minimalResource, reEvaluate = false, message = message, status = status}
+              table.insert(statuses, pvcInfo)
+            else
+              local pvcInfo = {resource= minimalResource, reEvaluate = true, status = "Healthy"}
+              table.insert(statuses, pvcInfo)
+            end
+          end
+        end
+      end
+
+      local hs = {}
+      if #statuses > 0 then
+        hs.resources = statuses
+      end
+      return hs
+    end
+{{- end }}
+---
+{{- if and .Values.sveltosAgent.enabled (not .Values.namespaceScoped) .Values.sveltosAgent.healthChecks.enabled .Values.beacon.readAllResources }}
+apiVersion: lib.projectsveltos.io/v1beta1
+kind: HealthCheck
+metadata:
+  name: argocd-application-unknown
+  annotations:
+    # Created after the CRDs: Helm builds every object of the main manifest before running the pre-install hooks
+    # that create the CRDs, so a HealthCheck there would fail with "no matches for kind". Post hooks are built
+    # once the CRDs exist.
+    # sveltos-agent running in a managed cluster only evaluates the HealthChecks that carry this annotation (it is
+    # what Sveltos adds when it deploys them): without it the agent ignores them.
+    projectsveltos.io/deployed-by-sveltos: "true"
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "10"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  collectResources: true
+  resourceSelectors:
+  - group: argoproj.io
+    kind: Application
+    version: v1alpha1
+  evaluateHealth: |-
+    function evaluate()
+      local statuses = {}
+
+      -- Current time in seconds since epoch
+      local currentTime = os.time(os.date("!*t"))
+
+      -- Parse an RFC3339 UTC timestamp (format: 2025-12-15T10:30:00Z) to seconds since epoch
+      local function parseTime(ts)
+        if not ts then
+          return nil
+        end
+        local year, month, day, hour, min, sec = ts:match("(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)Z")
+        if not year then
+          return nil
+        end
+        return os.time({
+          year = tonumber(year),
+          month = tonumber(month),
+          day = tonumber(day),
+          hour = tonumber(hour),
+          min = tonumber(min),
+          sec = tonumber(sec)
+        })
+      end
+
+      for _, app in ipairs(resources) do
+        local health = nil
+        local sync = nil
+        if app.status then
+          if app.status.health then
+            health = app.status.health.status
+          end
+          if app.status.sync then
+            sync = app.status.sync.status
+          end
+        end
+
+        local reasons = {}
+        -- Earliest time at which any of the Unknown signals started
+        local since = nil
+        local fallback = parseTime(app.metadata.creationTimestamp)
+
+        local function track(t)
+          t = t or fallback
+          if t and (since == nil or t < since) then
+            since = t
+          end
+        end
+
+        if health == "Unknown" then
+          table.insert(reasons, "health status is Unknown")
+          track(parseTime(app.status.health.lastTransitionTime))
+        end
+
+        if sync == "Unknown" then
+          table.insert(reasons, "sync status is Unknown")
+          -- Sync has no transition time of its own: use the error conditions ArgoCD sets alongside it
+          local condTime = nil
+          if app.status.conditions then
+            for _, condition in ipairs(app.status.conditions) do
+              if condition.type == "ComparisonError" or condition.type == "InvalidSpecError" then
+                table.insert(reasons, condition.type .. ": " .. string.sub(condition.message or "", 1, 300))
+                local t = parseTime(condition.lastTransitionTime)
+                if t and (condTime == nil or t < condTime) then
+                  condTime = t
+                end
+              end
+            end
+          end
+          track(condTime)
+        end
+
+        if #reasons > 0 then
+          local minimalResource = {
+            apiVersion = app.apiVersion,
+            kind = app.kind,
+            metadata = {
+              namespace = app.metadata.namespace,
+              name = app.metadata.name
+            }
+          }
+
+          local timeDiff = nil
+          if since then
+            timeDiff = currentTime - since
+          end
+
+          -- Only report as Degraded if Unknown has persisted for more than 300 seconds
+          -- (new Applications are Unknown until the first reconciliation completes)
+          if timeDiff and timeDiff > 300 then
+            local message = "ArgoCD Application " .. app.metadata.namespace .. "/" .. app.metadata.name ..
+                            " is Unknown: " .. table.concat(reasons, "; ") ..
+                            " (persisted for " .. timeDiff .. " seconds)"
+            local appInfo = {resource = minimalResource, reEvaluate = false, message = message, status = "Degraded"}
+            table.insert(statuses, appInfo)
+          else
+            -- Re-evaluate in 10 seconds to check again
+            local appInfo = {resource = minimalResource, reEvaluate = true, status = "Healthy"}
+            table.insert(statuses, appInfo)
+          end
+        end
+      end
+
+      local hs = {}
+      if #statuses > 0 then
+        hs.resources = statuses
+      end
+      return hs
+    end
+{{- end }}
+---
+{{- if and .Values.sveltosAgent.enabled (not .Values.namespaceScoped) .Values.sveltosAgent.healthChecks.enabled }}
+apiVersion: lib.projectsveltos.io/v1beta1
+kind: HealthCheck
+metadata:
+  name: kube-dns-no-ready-endpoints
+  annotations:
+    # Created after the CRDs: Helm builds every object of the main manifest before running the pre-install hooks
+    # that create the CRDs, so a HealthCheck there would fail with "no matches for kind". Post hooks are built
+    # once the CRDs exist.
+    # sveltos-agent running in a managed cluster only evaluates the HealthChecks that carry this annotation (it is
+    # what Sveltos adds when it deploys them): without it the agent ignores them.
+    projectsveltos.io/deployed-by-sveltos: "true"
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "10"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  collectResources: true
+  resourceSelectors:
+  - group: ""
+    kind: Endpoints
+    version: v1
+    namespace: kube-system
+    name: kube-dns
+  evaluateHealth: |-
+    function evaluate()
+      local statuses = {}
+
+      -- Current time in seconds since epoch
+      local currentTime = os.time(os.date("!*t"))
+
+      for _, ep in ipairs(resources) do
+        -- subsets[].addresses only contains ready addresses (not ready ones are
+        -- listed under notReadyAddresses)
+        local readyAddresses = 0
+        if ep.subsets then
+          for _, subset in ipairs(ep.subsets) do
+            if subset.addresses then
+              readyAddresses = readyAddresses + #subset.addresses
+            end
+          end
+        end
+
+        if readyAddresses == 0 then
+          local minimalResource = {
+            apiVersion = ep.apiVersion,
+            kind = ep.kind,
+            metadata = {
+              namespace = ep.metadata.namespace,
+              name = ep.metadata.name
+            }
+          }
+
+          -- Endpoints have no condition recording when they became not ready. While pods
+          -- are still present (e.g. not ready) the endpoints controller records the time of
+          -- the pod change that last modified the object in this annotation: use it to
+          -- not report for transient situations (rolling restart, node drain). When the
+          -- object gets emptied (e.g. Deployment scaled to 0) the annotation is removed:
+          -- there is no reference, report right away.
+          local timeDiff = nil
+          local ts = nil
+          if ep.metadata.annotations then
+            ts = ep.metadata.annotations["endpoints.kubernetes.io/last-change-trigger-time"]
+          end
+          if ts then
+            local year, month, day, hour, min, sec = ts:match("(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)Z")
+            if year then
+              -- isdst = false, like the table os.date("!*t") returns above, so the
+              -- difference does not depend on the timezone/DST of the sveltos-agent
+              local lastChange = os.time({
+                year = tonumber(year),
+                month = tonumber(month),
+                day = tonumber(day),
+                hour = tonumber(hour),
+                min = tonumber(min),
+                sec = tonumber(sec),
+                isdst = false
+              })
+              timeDiff = currentTime - lastChange
+            end
+          end
+
+          if timeDiff ~= nil and timeDiff <= 180 then
+            table.insert(statuses, {resource = minimalResource, reEvaluate = true, status = "Healthy"})
+          else
+            local message = "Service " .. ep.metadata.namespace .. "/" .. ep.metadata.name ..
+                              " has no ready endpoints: cluster DNS is unavailable"
+            if timeDiff ~= nil then
+              message = message .. " (for " .. timeDiff .. " seconds)"
+            end
+            table.insert(statuses, {resource = minimalResource, reEvaluate = false,
+                                    message = message, status = "Degraded"})
+          end
+        end
+      end
+
+      local hs = {}
+      if #statuses > 0 then
+        hs.resources = statuses
+      end
+      return hs
+    end
+{{- end }}
+---

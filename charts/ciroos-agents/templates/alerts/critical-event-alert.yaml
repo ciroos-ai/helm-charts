@@ -1,3 +1,4 @@
+{{- if not (include "ciroos-agents.sveltosHealthChecksActive" .) }}
 {{- if .Values.namespaceScoped }}
 apiVersion: lib.ciroos.ai/v1beta1
 kind: NamespacedAlert
@@ -20,4 +21,5 @@ spec:
   matchRules:
   - expression: resource.reason in ['CreateContainerError', 'CreateContainerConfigError']
     name: critical-pod-events
+{{- end }}
 {{- end }}

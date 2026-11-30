@@ -120,3 +120,30 @@ config, for use when beacon.readAllResources is disabled. Excludes Secrets.
   - list
   - watch
 {{- end }}
+
+{{/*
+Renders "true" when sveltos-agent and its bundled HealthChecks are deployed, empty otherwise. In that case the
+HealthChecks raise the events for pod failures (image pull, CrashLoopBackOff, scheduling, sandbox/container
+creation, OOM) and the native-event alerts for the same causes are not deployed, like on clusters registered
+through the ciroos chart.
+*/}}
+{{- define "ciroos-agents.sveltosHealthChecksActive" -}}
+{{- if and .Values.sveltosAgent.enabled (not .Values.namespaceScoped) .Values.sveltosAgent.healthChecks.enabled -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+Fails the render when a Sveltos CRD that the sveltos-agent block creates already exists and is not owned by this
+release (for example, Sveltos is already installed on the cluster). Arguments: dict "ctx" <root context> "name" <crd name>.
+lookup returns nothing under `helm template` / `--dry-run=client`, so the check is skipped there.
+*/}}
+{{- define "ciroos-agents.sveltosCRDCheck" -}}
+{{- $crd := lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" .name -}}
+{{- if $crd -}}
+{{- $owner := index (default dict $crd.metadata.annotations) "meta.helm.sh/release-name" | default "" -}}
+{{- if ne $owner .ctx.Release.Name -}}
+{{- fail (printf "CRD %s already exists and is not managed by release %q. Sveltos (or another release) is already installed on this cluster. Set sveltosAgent.enabled=false to skip deploying sveltos-agent and its CRDs." .name .ctx.Release.Name) -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
