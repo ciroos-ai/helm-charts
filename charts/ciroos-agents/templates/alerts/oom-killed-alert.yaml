@@ -1,3 +1,4 @@
+{{- if not (include "ciroos-agents.sveltosHealthChecksActive" .) }}
 {{- if .Values.namespaceScoped }}
 apiVersion: lib.ciroos.ai/v1beta1
 kind: NamespacedAlert
@@ -16,4 +17,5 @@ spec:
   matchRules:
     - name: oom-killed
       expression: "resource.reason in ['OOMKilling', 'OOMKilled'] || resource.message.matches('(?i).*(out of memory|oom).*')"
+{{- end }}
 {{- end }}

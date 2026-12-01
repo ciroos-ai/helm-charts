@@ -223,6 +223,10 @@ With `ciroos-agents` there is **no applier and no control-cluster credential**. 
 
 - the agent Deployments and their ServiceAccounts, with the RBAC in the table above;
 - the Ciroos CRDs (`Alert`, `ResourceWatcher`, `AgentHealth`, `WorkloadSource`, ...);
+- `sveltos-agent` (`sveltosAgent.enabled`, default `true`) with the three Sveltos CRDs it needs (`HealthCheck`,
+  `HealthCheckReport`, `DebuggingConfiguration`) and the bundled HealthChecks. It only raises Kubernetes Events on
+  degraded resources, which eventrouter turns into alerts; nothing is sent to a Sveltos control plane. Its ClusterRole
+  is the same curated, Secret-free one managed clusters get. Not deployed when `namespaceScoped: true`;
 - a Secret with the client certificate and CA the agents use to authenticate to the Ciroos platform
   (`ciroosCaCrt`, `ciroosTlsCrt`, `ciroosTlsKey`) and an image-pull secret.
 
@@ -454,9 +458,11 @@ everything the applier deployed to the cluster, including the agents and their R
 helm uninstall ciroos -n projectsveltos
 ```
 
-**Unmanaged (`ciroos-agents`).** `helm uninstall` removes the agents and their RBAC. Helm doesn't delete CRDs shipped
-in a chart's `crds/` directory, so the Ciroos CRDs (`Alert`, `ResourceWatcher`, `AgentHealth`, `WorkloadSource`, ...)
-stay in the cluster. Remove them yourself if you want a clean cluster:
+**Unmanaged (`ciroos-agents`).** `helm uninstall` removes the agents and their RBAC, then runs an uninstaller Job
+(`ciroos-uninstall`, a post-delete hook) that removes what Helm leaves behind: the Ciroos CRDs shipped in `crds/` (Helm
+never deletes those) with their resources, the sveltos-agent CRDs and HealthChecks, and the `ciroos-agent` namespace.
+Its permissions are limited to that and it is removed when it finishes. With `sveltosAgent.enabled=false` it never touches
+Sveltos objects. It is not deployed with `namespaceScoped: true`; in that case remove the Ciroos CRDs yourself:
 
 ```sh
 kubectl get crd | grep ciroos.ai

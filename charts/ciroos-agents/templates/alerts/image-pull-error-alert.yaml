@@ -1,3 +1,4 @@
+{{- if not (include "ciroos-agents.sveltosHealthChecksActive" .) }}
 {{- if .Values.namespaceScoped }}
 apiVersion: lib.ciroos.ai/v1beta1
 kind: NamespacedAlert
@@ -16,4 +17,5 @@ spec:
   matchRules:
     - name: err-image-pull
       expression: "resource.reason == 'Failed' && resource.message.matches('(?i).*(ErrImagePull|failed to pull image).*')"
+{{- end }}
 {{- end }}

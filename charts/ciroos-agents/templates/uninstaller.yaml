@@ -1,0 +1,157 @@
+{{- if and .Values.uninstaller.enabled (not .Values.namespaceScoped) }}
+# Runs on helm uninstall (post-delete) and removes what Helm leaves behind or cannot remove itself: the Ciroos
+# CRDs shipped in crds/ (with their resources), the sveltos-agent CRDs and HealthChecks, the Sveltos RBAC and the
+# ciroos-agent namespace. Everything is in the default namespace, like the uninstaller of the ciroos chart, because
+# the job removes the ciroos-agent namespace and must not run inside it.
+#
+# Its permissions are limited to what the uninstaller uses (it does not get the wildcard ClusterRole the managed
+# uninstaller has). It is skipped for namespaceScoped installs, which cannot grant it cluster-wide permissions.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ciroos-uninstaller
+  namespace: default
+  labels:
+  {{- include "ciroos-agents.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-delete
+    helm.sh/hook-delete-policy: hook-succeeded,before-hook-creation
+    "helm.sh/hook-weight": "1"
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ciroos-uninstaller
+  labels:
+  {{- include "ciroos-agents.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-delete
+    helm.sh/hook-delete-policy: hook-succeeded,before-hook-creation
+    "helm.sh/hook-weight": "1"
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - namespaces
+  verbs:
+  - get
+  - delete
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resources:
+  - clusterroles
+  - clusterrolebindings
+  verbs:
+  - list
+  - delete
+- apiGroups:
+  - apiextensions.k8s.io
+  resources:
+  - customresourcedefinitions
+  verbs:
+  - list
+  - delete
+# Custom resources of the CRDs it removes: deleted, and their finalizers cleared, so the CRDs do not get stuck terminating.
+- apiGroups:
+  - lib.ciroos.ai
+  - source.ciroos.ai
+  - lib.projectsveltos.io
+  resources:
+  - "*"
+  verbs:
+  - list
+  - delete
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ciroos-uninstaller-rolebinding
+  labels:
+  {{- include "ciroos-agents.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-delete
+    helm.sh/hook-delete-policy: hook-succeeded,before-hook-creation
+    "helm.sh/hook-weight": "1"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ciroos-uninstaller
+subjects:
+- kind: ServiceAccount
+  name: ciroos-uninstaller
+  namespace: default
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ciroos-uninstall
+  namespace: default
+  labels:
+  {{- include "ciroos-agents.labels" . | nindent 4 }}
+   {{- with .Values.uninstaller.labels }}
+    {{- range $key, $value := . }}
+    {{ $key }}: {{ $value | quote }}
+    {{- end }}
+  {{- end }}
+  annotations:
+    helm.sh/hook: post-delete
+    helm.sh/hook-delete-policy: hook-succeeded,before-hook-creation
+    "helm.sh/hook-weight": "5"
+   {{- with .Values.uninstaller.annotations }}
+    {{- range $key, $value := . }}
+    {{ $key }}: {{ $value | quote }}
+    {{- end }}
+  {{- end }}
+spec:
+  ttlSecondsAfterFinished: 60
+  backoffLimit: 4
+  template:
+    metadata:
+      {{- with .Values.uninstaller.labels }}
+      labels:
+          {{- range $key, $value := . }}
+          {{ $key }}: {{ $value | quote }}
+          {{- end }}
+      {{- end }}
+      {{- with .Values.uninstaller.annotations }}
+      annotations:
+          {{- range $key, $value := . }}
+          {{ $key }}: {{ $value | quote }}
+          {{- end }}
+      {{- end }}
+    spec:
+      {{- with .Values.uninstaller.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.uninstaller.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.uninstaller.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+      - name: uninstall
+        args:
+        # Removing the Sveltos CRDs deletes every CRD of the projectsveltos.io groups. Only do it when this chart
+        # deployed them, never when sveltosAgent.enabled is false because Sveltos may then be the user's own.
+        - --skip-projectsveltos={{ not .Values.sveltosAgent.enabled }}
+        {{- with .Values.uninstaller.uninstall.extraArgs }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        image: {{ .Values.uninstaller.uninstall.image.repository }}:{{ .Values.uninstaller.uninstall.image.tag }}
+        imagePullPolicy: IfNotPresent
+        resources:
+          requests:
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+      serviceAccountName: ciroos-uninstaller
+      restartPolicy: OnFailure
+{{- end }}

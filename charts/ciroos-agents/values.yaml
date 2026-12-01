@@ -215,6 +215,59 @@ vector:
     runAsUser: 1000
     seccompProfile:
       type: RuntimeDefault
+# Job run by helm uninstall (post-delete hook) that removes what Helm leaves behind: the Ciroos CRDs and their
+# resources, the sveltos-agent CRDs and HealthChecks, the Sveltos RBAC and the ciroos-agent namespace. Not deployed
+# when namespaceScoped is true. When sveltosAgent.enabled is false the Sveltos CRDs are never touched.
+uninstaller:
+  enabled: true
+  annotations: {}
+  labels: {}
+  tolerations: []
+  nodeSelector: {}
+  # The job runs in the default namespace, where the release pull secret does not exist.
+  imagePullSecrets: []
+  uninstall:
+    extraArgs: []
+    image:
+      repository: registry.ciroos.ai/ciroos/uninstaller
+      tag: b6ae155c2-68553a528-261003T1216Z
+# sveltos-agent, deployed on its own (no other Sveltos component) so that Ciroos gets the optimized Kubernetes
+# events its HealthChecks generate, the same ones clusters registered through the ciroos chart get. Set
+# enabled=false to skip the agent and the HealthChecks. The three Sveltos CRDs it needs are created by pre-install
+# hooks only when they are not on the cluster (so an existing Sveltos installation is left alone). Not deployed
+# when namespaceScoped is true (it needs cluster-wide CRDs and RBAC). Not meant to be used together with the
+# ciroos chart, which deploys its own agent.
+sveltosAgent:
+  enabled: true
+  # Version of sveltos-agent (reported by the agent itself, keep in sync with image.tag).
+  version: v1.16.0
+  # Seconds between evaluations of the HealthChecks.
+  evaluationInterval: 12
+  healthChecks:
+    # Deploy the HealthChecks bundled with this chart. The argocd-application-unknown one (and the
+    # argoproj.io applications read rule it needs) is only deployed when beacon.readAllResources is true.
+    enabled: true
+  image:
+    repository: registry.ciroos.ai/runtime/projectsveltos/sveltos-agent
+    tag: 1.16.0-bc73360bb61e
+  resources:
+    limits:
+      cpu: 1000m
+      memory: 2048Mi
+    requests:
+      cpu: 500m
+      memory: 512Mi
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+  podSecurityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  serviceAccount:
+    annotations: {}
 insightController:
   enabled: true
   # Run the CSI, VolumeSnapshot and Rook-Ceph detectors. They need cluster-wide read access

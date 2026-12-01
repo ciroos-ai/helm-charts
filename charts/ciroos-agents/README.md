@@ -196,3 +196,61 @@ ebpfTopoColl:
 
 sourceRepositoryWatcherController:
   enabled: false
+
+
+## sveltos-agent and HealthChecks
+
+By default the chart deploys `sveltos-agent` (Deployment `sveltos-agent-manager`) together with the Sveltos CRDs it
+needs (`healthchecks`, `healthcheckreports`, `debuggingconfigurations`) and a set of HealthChecks (image pull errors,
+CrashLoopBackOff, failed scheduling, sandbox/container creation errors, OOM kills, pending PVCs, CoreDNS without ready
+endpoints and ArgoCD applications in Unknown state). The agent runs standalone with `--run-mode=do-not-send-reports`:
+when a HealthCheck finds a degraded resource it raises a Kubernetes Event (reason `sveltos`) on it, and
+`pod-sveltos-healthcheck-alert` turns that Event into a Ciroos alert. This is the same signal clusters registered
+through the `ciroos` chart get.
+
+| Value | Default | Effect |
+|---|---|---|
+| `sveltosAgent.enabled` | `true` | Deploys the agent, its RBAC, CRDs and HealthChecks. `false` removes all of them. |
+| `sveltosAgent.healthChecks.enabled` | `true` | Deploys the bundled HealthChecks. |
+| `sveltosAgent.image.*`, `resources`, `evaluationInterval` | see `values.yaml` | Agent image and sizing. |
+
+Notes:
+
+- The agent ClusterRole grants read access to workloads and cluster config, **not Secrets**. The `argoproj.io`
+  `applications` rule and the ArgoCD HealthCheck are only rendered when `beacon.readAllResources` is `true`.
+- The three Sveltos CRDs are regular release resources, so `helm upgrade` updates them and `sveltosAgent.enabled=false`
+  removes them (which also removes the HealthChecks). The HealthChecks are `post-install`/`post-upgrade` hooks, because
+  Helm cannot create a custom resource in the same step as its CRD. Hook resources are not tracked by the release, so
+  `sveltosAgent.healthChecks.enabled=false` on its own leaves already-created HealthChecks in place
+  (`kubectl delete healthchecks --all`).
+- If Sveltos is already installed on the cluster, the install fails with a message naming the conflicting CRD. Set
+  `sveltosAgent.enabled=false` in that case. The uninstaller never touches Sveltos objects in that case either.
+- Do not combine this with the `ciroos` chart on the same cluster: it deploys its own agent. Set
+  `sveltosAgent.enabled=false` before moving a cluster to the managed flow.
+- With `namespaceScoped: true` the agent is not deployed (it needs cluster-wide CRDs and RBAC).
+- When the bundled HealthChecks are deployed (`sveltosAgent.enabled` and `sveltosAgent.healthChecks.enabled`, not
+  `namespaceScoped`), the native-event alerts for the same causes are **not** deployed, so a failure triggers one
+  investigation instead of two. This matches clusters registered through the `ciroos` chart. The skipped alerts are
+  `crash-loop-backoff-alert`, `image-pull-backoff-alert`, `image-pull-error-alert`, `oom-killed-alert`,
+  `pod-sandbox-creation-error-alert`, `pod-scheduling-failure-alert`, `critical-event-alert` and
+  `pod-eviction-alert`. `pod-eviction-alert` has no HealthCheck equivalent, so evictions are no longer alerted on
+  unless you set `sveltosAgent.healthChecks.enabled=false`.
+
+## Uninstalling
+
+`helm uninstall` runs the `ciroos-uninstall` Job (a `post-delete` hook, in the `default` namespace, enabled by
+`uninstaller.enabled`). Helm removes the release's own resources; the Job removes what Helm leaves behind: the Ciroos
+CRDs shipped in `crds/` together with their resources, the Sveltos CRDs and HealthChecks, the Sveltos RBAC, and the
+`ciroos-agent` namespace. It runs with a narrow ClusterRole (delete on namespaces, ClusterRoles/Bindings and CRDs, and on
+the resources of the Ciroos and Sveltos groups), created as part of the same hook and removed when it finishes.
+
+- The `default` namespace is used because the Job removes the `ciroos-agent` namespace and cannot run inside it. The
+  release pull secret does not exist there: if the uninstaller image needs credentials, set
+  `uninstaller.imagePullSecrets` to a Secret in `default`.
+- With `sveltosAgent.enabled=false` the Job is started with `--skip-projectsveltos=true`, so Sveltos objects of your own
+  installation are left alone.
+- It is not deployed with `namespaceScoped: true`, which cannot grant it cluster-wide permissions.
+- Known gap: the uninstaller image tagged in `values.yaml` only removes the `lib.ciroos.ai` group, so the
+  `workloadsources.source.ciroos.ai` CRD stays after `helm uninstall` (`kubectl delete crd workloadsources.source.ciroos.ai`).
+  The chart already grants the Job permissions on `source.ciroos.ai`, so this goes away once the image is rebuilt to
+  match every `*.ciroos.ai` group.
