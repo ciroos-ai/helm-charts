@@ -399,6 +399,12 @@ data:
           . = message
           .cluster_id = replace(string!(request_path), r'^/k8s/heartbeat/?', "")
           .timestamp = format_timestamp!(now(), "%Y-%m-%dT%H:%M:%S.%9f")
+      # Gates the console sink on the VECTOR_CONSOLE env var (default off).
+      k8s_heartbeat_console_gate:
+        type: filter
+        inputs: [k8s_heartbeat]
+        condition: |
+          (get_env_var("VECTOR_CONSOLE") ?? "false") == "true"
       insights_enrich:
         type: remap
         inputs: [insights_source]
@@ -700,7 +706,7 @@ data:
           retry_attempts: 5   # Explicit retry count
           retry_max_duration_secs: 300  # Total retry duration
       k8s_heartbeat_console:
-        inputs: [k8s_heartbeat]
+        inputs: [k8s_heartbeat_console_gate]
         type: console
         encoding:
           codec: "json"

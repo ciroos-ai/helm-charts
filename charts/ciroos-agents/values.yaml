@@ -19,7 +19,7 @@ beacon:
   beacon:
     image:
       repository: registry.ciroos.ai/netra/beacon
-      tag: b4c2bec9c-3dd4036c7-261118T1437Z@sha256:374d1ba1ae7d1d2eb1814844c6fdea7c87e377e81daf0dfa7ecb8870409030ef
+      tag: 5bbcf59ff-bb81835fa-261204T2024Z@sha256:3e9fb02ce3750cca77d46371497e1c076d3c82a33eda371f64b52aeaefcc4a34
     resources:
       limits:
         cpu: 250m
@@ -48,6 +48,15 @@ beacon:
   # Empty by default. Only honored when readAllResources is false.
   namespacedReadRules: []
   readAllResources: true
+  # Redaction of secret-bearing fields in beacon's k8s tool output. Empty by default, which leaves output unredacted.
+  # Passed to beacon as BEACON_REDACTION__JSON_PATHS and BEACON_REDACTION__DESCRIBE_VALUE_BLOCKS.
+  redaction:
+    # JSONPath expressions (RFC 9535) for values to hide in JSON and YAML output,
+    # e.g. "$..env[*].value" or "$..annotations['kubectl.kubernetes.io/last-applied-configuration']".
+    jsonPaths: []
+    # Describe blocks whose values to hide in `kubectl describe` output, e.g. "Environment"
+    # or "kubectl.kubernetes.io/last-applied-configuration".
+    describeValueBlocks: []
 beaconSa:
   serviceAccount:
     annotations: {}
@@ -99,7 +108,7 @@ eventrouterController:
   controller:
     image:
       repository: registry.ciroos.ai/netra/eventrouter-controller
-      tag: 5527499d9-3dd4036c7-261118T1437Z@sha256:15ad43dc2d9984c6de1c471721bd185ef931b9d7d9ef90fec4c66beb766fce0b
+      tag: 22ca918a7-18fc4b3a8-261201T1446Z@sha256:7b9cc27fadda227d6f8c4cf77b5b0e2d1856061e4b17a026094cbf2a90e96b84
     resources:
       limits:
         cpu: 500m
