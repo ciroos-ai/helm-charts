@@ -39,6 +39,14 @@ spec:
           value: wss://{{ .Values.ingressFqdn }}/ws/stargate
         - name: BEACON_LOG_LEVEL
           value: info
+        {{- with .Values.beacon.redaction.jsonPaths }}
+        - name: BEACON_REDACTION__JSON_PATHS
+          value: {{ toJson . | quote }}
+        {{- end }}
+        {{- with .Values.beacon.redaction.describeValueBlocks }}
+        - name: BEACON_REDACTION__DESCRIBE_VALUE_BLOCKS
+          value: {{ toJson . | quote }}
+        {{- end }}
         - name: BEACON_TLS__CERT_PATH
           value: /etc/certs/tls.crt
         - name: BEACON_TLS__KEY_PATH
@@ -268,7 +276,7 @@ spec:
     spec:
       containers:
       - args:
-        - --v=5
+        - --v=0
         - --gitops=http://vector-service:8995/k8s/gitops
         command:
         - /manager
@@ -385,6 +393,8 @@ spec:
             configMapKeyRef:
               key: CLUSTER_ID
               name: ciroos-agent-config
+        - name: VECTOR_CONSOLE
+          value: "false"
         - name: KUBERNETES_CLUSTER_DOMAIN
           value: {{ quote .Values.kubernetesClusterDomain }}
         image: {{ .Values.vector.vector.image.repository }}:{{ .Values.vector.vector.image.tag

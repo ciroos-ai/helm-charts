@@ -167,6 +167,19 @@ beacon also creates and deletes Pods by default (for diagnostics). To remove tha
 beacon:
   managePods: false
 
+Beacon can hide secret-bearing fields in the output of its Kubernetes tools. Redaction is off by default. To enable it, set the two lists; the chart passes them to beacon as `BEACON_REDACTION__JSON_PATHS` and `BEACON_REDACTION__DESCRIBE_VALUE_BLOCKS`:
+
+beacon:
+  redaction:
+    jsonPaths:
+      - "$..env[*].value"
+      - "$..annotations['kubectl.kubernetes.io/last-applied-configuration']"
+    describeValueBlocks:
+      - "Environment"
+      - "kubectl.kubernetes.io/last-applied-configuration"
+
+`jsonPaths` are JSONPath expressions (RFC 9535) for JSON and YAML output. `describeValueBlocks` are the `describe` blocks whose values are hidden. Once redaction is on, `execute_k8s_command` refuses the commands it cannot redact.
+
 Disabling `sourceRepositoryWatcherController` (see table above) also removes its own direct, cluster-wide `get/list/watch` on Secrets.
 
 Installation
