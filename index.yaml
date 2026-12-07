@@ -209,6 +209,17 @@ entries:
   ciroos-agents:
   - apiVersion: v2
     appVersion: 0.3.0
+    created: "2026-12-07T06:07:16.504547654Z"
+    description: Deploys the Ciroos observability agent into your Kubernetes cluster
+      to provide comprehensive monitoring, event tracking, and network topology analysis.
+    digest: f7c798bc6dac60a66e7e28b3b60138031844788bccdb9947304c0a6c6f16e644
+    name: ciroos-agents
+    type: application
+    urls:
+    - https://github.com/ciroos-ai/helm-charts/releases/download/ciroos-agents-0.3.25/ciroos-agents-0.3.25.tgz
+    version: 0.3.25
+  - apiVersion: v2
+    appVersion: 0.3.0
     created: "2026-12-01T09:16:42.548467561Z"
     description: Deploys the Ciroos observability agent into your Kubernetes cluster
       to provide comprehensive monitoring, event tracking, and network topology analysis.
@@ -626,4 +637,4 @@ entries:
     urls:
     - https://github.com/ciroos-ai/helm-charts/releases/download/installer-0.1.0/installer-0.1.0.tgz
     version: 0.1.0
-generated: "2026-12-01T09:16:42.548721638Z"
+generated: "2026-12-07T06:07:16.504764962Z"
